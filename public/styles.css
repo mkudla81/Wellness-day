@@ -132,3 +132,14 @@ button:disabled { opacity: 0.55; cursor: wait; }
 .day-item .msg a { color: var(--accent); font-weight: 600; }
 
 .empty { text-align: center; color: var(--muted); padding: 2rem 1rem; }
+
+/* Credentials */
+.cred-row select, .cred-row input { flex: 1; min-width: 150px; }
+.cred-item {
+  display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+  padding: 0.5rem 0; border-bottom: 1px solid #edf2ee; font-size: 0.93rem;
+}
+.cred-item .scope { font-weight: 600; }
+.cred-item .dots { color: var(--muted); letter-spacing: 2px; }
+.cred-item .notes { width: 100%; font-size: 0.83rem; color: var(--muted); }
+#add-credential-form .row { margin-top: 0.6rem; }

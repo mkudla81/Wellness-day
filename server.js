@@ -2,8 +2,9 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from './lib/db.js';
-import { scrapeProvider, availabilityForDate } from './lib/scraper.js';
+import { scrapeProvider, availabilityForDate, detectPlatform } from './lib/scraper.js';
 import { bookItem } from './lib/booking.js';
+import { encrypt, decrypt } from './lib/crypto.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -136,6 +137,109 @@ app.get('/api/providers/:id/availability', (req, res) => {
   res.json(availabilityForDate(p, date));
 });
 
+// ---- Credentials (booking-site logins, encrypted at rest) ----
+// Passwords are never returned by the API — list/read responses are masked.
+function maskCredential(c) {
+  const { secret, ...rest } = c;
+  return { ...rest, hasPassword: Boolean(secret) };
+}
+
+app.get('/api/credentials', (req, res) => {
+  res.json(db.listCredentials().map(maskCredential));
+});
+
+app.post('/api/credentials', (req, res) => {
+  const { providerId = null, platform = null, site = null, username, password, notes = '' } = req.body || {};
+  if (!username || !password) {
+    return res.status(400).json({ error: 'username and password are required.' });
+  }
+  if (!providerId && !platform && !site) {
+    return res.status(400).json({ error: 'Attach the credential to a provider, a booking platform, or a site domain.' });
+  }
+  if (providerId && !db.getProvider(providerId)) {
+    return res.status(400).json({ error: 'Unknown provider.' });
+  }
+  let siteDomain = null;
+  if (site) {
+    try {
+      siteDomain = new URL(/^https?:/i.test(site) ? site : `https://${site}`).hostname.replace(/^www\./, '');
+    } catch {
+      return res.status(400).json({ error: `"${site}" is not a valid site domain.` });
+    }
+  }
+  const duplicate = db.listCredentials().find(
+    (c) =>
+      (providerId && c.providerId === providerId) ||
+      (platform && c.platform === platform) ||
+      (siteDomain && c.site === siteDomain)
+  );
+  if (duplicate) {
+    return res.status(409).json({ error: 'A credential for that provider/platform/site already exists — edit or delete it first.' });
+  }
+  const cred = {
+    id: db.id(),
+    providerId,
+    platform: platform ? String(platform).toLowerCase() : null,
+    site: siteDomain,
+    username: String(username),
+    secret: encrypt(password),
+    notes: String(notes),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  db.addCredential(cred);
+  res.status(201).json(maskCredential(cred));
+});
+
+app.put('/api/credentials/:id', (req, res) => {
+  const cred = db.getCredential(req.params.id);
+  if (!cred) return res.status(404).json({ error: 'Credential not found.' });
+  const patch = { updatedAt: new Date().toISOString() };
+  if (req.body?.username) patch.username = String(req.body.username);
+  if (req.body?.password) patch.secret = encrypt(req.body.password);
+  if ('notes' in (req.body || {})) patch.notes = String(req.body.notes ?? '');
+  db.updateCredential(cred.id, patch);
+  res.json(maskCredential(db.getCredential(cred.id)));
+});
+
+app.delete('/api/credentials/:id', (req, res) => {
+  if (!db.deleteCredential(req.params.id)) {
+    return res.status(404).json({ error: 'Credential not found.' });
+  }
+  res.status(204).end();
+});
+
+// Resolve the stored credential for a provider: provider-specific first, then
+// the booking platform, then a domain match against the site/booking paths.
+function credentialForProvider(provider) {
+  const creds = db.listCredentials();
+  let match = creds.find((c) => c.providerId === provider.id);
+  if (!match) {
+    const platforms = new Set(
+      (provider.bookingPaths || []).map((p) => p.platform || detectPlatform(p.url)).filter(Boolean)
+    );
+    match = creds.find((c) => c.platform && platforms.has(c.platform));
+  }
+  if (!match) {
+    const hosts = new Set();
+    try {
+      hosts.add(new URL(provider.url).hostname.replace(/^www\./, ''));
+    } catch {
+      // provider.url is validated on create; ignore
+    }
+    for (const p of provider.bookingPaths || []) {
+      try {
+        hosts.add(new URL(p.url).hostname.replace(/^www\./, ''));
+      } catch {
+        // skip malformed stored paths
+      }
+    }
+    match = creds.find((c) => c.site && hosts.has(c.site));
+  }
+  if (!match) return null;
+  return { username: match.username, password: decrypt(match.secret) };
+}
+
 // ---- Wellness days ----
 app.get('/api/wellness-days', (req, res) => res.json(db.listWellnessDays()));
 
@@ -205,7 +309,7 @@ app.post(
         Object.assign(item, { status: 'failed', message: 'Provider was deleted.' });
         continue;
       }
-      const result = await bookItem(provider, item, user);
+      const result = await bookItem(provider, item, user, credentialForProvider(provider));
       Object.assign(item, result);
     }
     const statuses = day.items.map((i) => i.status);

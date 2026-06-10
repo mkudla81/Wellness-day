@@ -41,26 +41,65 @@ const BOOKING_PAGE = `<!doctype html>
   </form>
 </body></html>`;
 
+const LOGIN_PAGE = `<!doctype html>
+<html><head><title>Sign in - Serenity Day Spa</title></head>
+<body>
+  <form action="/login" method="POST" id="login-form">
+    <input name="email" type="email" placeholder="Email" />
+    <input name="password" type="password" placeholder="Password" />
+    <button type="submit">Sign in</button>
+  </form>
+</body></html>`;
+
+const HOME_WITH_LOGIN = FIXTURE_HTML.replace(
+  '<a href="/book">Book an appointment</a>',
+  '<a href="/login">Sign in</a> <a href="/book">Book an appointment</a>'
+);
+
 let fixtureServer;
 let fixtureUrl;
 let appServer;
 let appBase;
 let lastBookingSubmission = null;
+let lastBookingAuthed = false;
 
 before(async () => {
   fixtureServer = http.createServer((req, res) => {
+    const cookie = req.headers.cookie || '';
+    if (req.url === '/login' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const form = Object.fromEntries(new URLSearchParams(body));
+        if (form.email === 'member@example.com' && form.password === 's3cret') {
+          res.writeHead(302, { 'set-cookie': 'session=valid; Path=/', location: '/' });
+          res.end();
+        } else {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<html><body>Invalid email or password. Try again.</body></html>');
+        }
+      });
+      return;
+    }
+    if (req.url === '/login') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(LOGIN_PAGE);
+      return;
+    }
     if (req.url === '/book/submit' && req.method === 'POST') {
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
         lastBookingSubmission = Object.fromEntries(new URLSearchParams(body));
+        lastBookingAuthed = cookie.includes('session=valid');
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<html><body><h1>Thank you! Your request was received.</h1></body></html>');
       });
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(req.url.startsWith('/book') ? BOOKING_PAGE : FIXTURE_HTML);
+    if (req.url.startsWith('/book')) res.end(BOOKING_PAGE);
+    else res.end(HOME_WITH_LOGIN);
   });
   await new Promise((r) => fixtureServer.listen(0, '127.0.0.1', r));
   fixtureUrl = `http://127.0.0.1:${fixtureServer.address().port}/`;
@@ -145,4 +184,62 @@ test('full flow: scrape, prefer, plan, book', async () => {
   assert.ok(lastBookingSubmission, 'fixture received a booking form submission');
   assert.equal(lastBookingSubmission.email, 'pat@example.com');
   assert.equal(lastBookingSubmission.date, '2026-07-01');
+});
+
+test('stored credentials: encrypted, masked, and used to sign in before booking', async () => {
+  // Re-scrape so the provider exists in this run's datastore.
+  let res = await fetch(`${appBase}/api/providers`, json('POST', { url: fixtureUrl }));
+  const provider = res.status === 201
+    ? await res.json()
+    : (await (await fetch(`${appBase}/api/providers`)).json())[0];
+
+  // Save a provider-scoped login.
+  res = await fetch(`${appBase}/api/credentials`, json('POST', {
+    providerId: provider.id,
+    username: 'member@example.com',
+    password: 's3cret',
+    notes: 'spa member account'
+  }));
+  assert.equal(res.status, 201);
+  const cred = await res.json();
+  assert.equal(cred.hasPassword, true);
+  assert.ok(!('password' in cred) && !('secret' in cred), 'password never returned by API');
+
+  // The password is encrypted at rest — it must not appear in db.json.
+  const dbRaw = fs.readFileSync(path.join(process.env.DATA_DIR, 'db.json'), 'utf8');
+  assert.ok(!dbRaw.includes('s3cret'), 'plaintext password absent from datastore');
+  assert.ok(dbRaw.includes('"iv"') && dbRaw.includes('"tag"'), 'credential stored as AES-GCM box');
+
+  // Listing masks the secret.
+  const list = await (await fetch(`${appBase}/api/credentials`)).json();
+  assert.ok(list.every((c) => !('secret' in c) && c.hasPassword !== undefined));
+
+  // Plan and book — booking should sign in first and carry the session cookie.
+  const swedish = provider.services.find((s) => /swedish/i.test(s.name));
+  res = await fetch(`${appBase}/api/wellness-days`, json('POST', {
+    date: '2026-08-01',
+    items: [{ providerId: provider.id, serviceId: swedish.id, time: '11:00' }]
+  }));
+  const day = await res.json();
+  lastBookingAuthed = false;
+  res = await fetch(`${appBase}/api/wellness-days/${day.id}/book`, { method: 'POST' });
+  const booked = await res.json();
+  assert.equal(booked.status, 'booked', JSON.stringify(booked.items, null, 2));
+  assert.ok(lastBookingAuthed, 'booking request carried the authenticated session cookie');
+
+  // Rejecting bad credentials: update to a wrong password and confirm no session.
+  res = await fetch(`${appBase}/api/credentials/${cred.id}`, json('PUT', { password: 'wrong' }));
+  assert.equal(res.status, 200);
+  res = await fetch(`${appBase}/api/wellness-days`, json('POST', {
+    date: '2026-08-02',
+    items: [{ providerId: provider.id, serviceId: swedish.id, time: '11:00' }]
+  }));
+  const day2 = await res.json();
+  lastBookingAuthed = false;
+  await fetch(`${appBase}/api/wellness-days/${day2.id}/book`, { method: 'POST' });
+  assert.equal(lastBookingAuthed, false, 'rejected login does not produce a session');
+
+  // Cleanup credential.
+  res = await fetch(`${appBase}/api/credentials/${cred.id}`, { method: 'DELETE' });
+  assert.equal(res.status, 204);
 });

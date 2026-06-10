@@ -4,6 +4,14 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 let providers = [];
 let wellnessDays = [];
+let credentials = [];
+
+// Hosted booking platforms recognized by the scraper (for credential scoping).
+const PLATFORMS = [
+  'calendly', 'acuity', 'square', 'mindbody', 'vagaro', 'booksy', 'fresha',
+  'styleseat', 'zocdoc', 'janeapp', 'simplepractice', 'setmore', 'schedulicity',
+  'glossgenius', 'massagebook', 'mangomint', 'boulevard', 'tebra', 'solv'
+];
 
 // ---------- helpers ----------
 async function api(path, opts = {}) {
@@ -148,6 +156,7 @@ function renderProviders() {
   list.innerHTML = providers.length
     ? providers.map(providerCard).join('')
     : '<p class="empty">No providers yet — paste a website above to get started.</p>';
+  renderCredentialScopeOptions();
 }
 
 $('#provider-list').addEventListener('click', async (e) => {
@@ -369,7 +378,47 @@ $('#days-list').addEventListener('click', async (e) => {
   }
 });
 
-// ---------- profile ----------
+// ---------- credentials ----------
+function credScopeLabel(c) {
+  if (c.providerId) {
+    const p = providers.find((x) => x.id === c.providerId);
+    return p ? p.name : 'Deleted provider';
+  }
+  if (c.platform) return c.platform;
+  return c.site || 'Unknown';
+}
+
+function renderCredScopeOptions() {
+  const sel = $('#cred-scope');
+  const providerOpts = providers
+    .map((p) => `<option value="provider:${p.id}">${esc(p.name)}</option>`)
+    .join('');
+  const platformOpts = PLATFORMS.map((p) => `<option value="platform:${p}">${p}</option>`).join('');
+  sel.innerHTML = `
+    <optgroup label="My providers">${providerOpts || '<option disabled>None saved yet</option>'}</optgroup>
+    <optgroup label="Booking platforms">${platformOpts}</optgroup>
+    <optgroup label="Other"><option value="site">A specific site / portal…</option></optgroup>`;
+}
+
+$('#cred-scope').addEventListener('change', () => {
+  $('#cred-site').classList.toggle('hidden', $('#cred-scope').value !== 'site');
+});
+
+function renderCredentials() {
+  renderCredScopeOptions();
+  const list = $('#credential-list');
+  list.innerHTML = credentials.length
+    ? credentials
+        .map(
+          (c) => `<div class="cred-item" data-id="${c.id}">
+            <span class="scope">${esc(credScopeLabel(c))}</span>
+            <span>${esc(c.username)}</span>
+            <span class="dots">••••••••</span>
+            <button data-action="change-password">Change password</button>
+            <button data-action="delete-cred" class="danger">Remove</button>
+            ${c.notes ? `<span class="notes">${esc(c.notes)}</span>` : ''}
+          </div>`
+
 $('#profile-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const user = await api('/api/user', {
@@ -383,17 +432,119 @@ $('#profile-form').addEventListener('submit', async (e) => {
   setStatus($('#profile-status'), 'Saved.', 'ok');
 });
 
+// ---------- credentials ----------
+function credScopeLabel(c) {
+  if (c.providerId) {
+    const p = providers.find((x) => x.id === c.providerId);
+    return `Provider · ${p ? p.name : 'unknown'}`;
+  }
+  if (c.platform) return `Platform · ${c.platform}`;
+  if (c.site) return `Site · ${c.site}`;
+  return 'Login';
+}
+
+function renderCredentialScopeOptions() {
+  const sel = $('#cred-scope');
+  if (!sel) return;
+  const opts = ['<optgroup label="A specific provider">'];
+  for (const p of providers) opts.push(`<option value="provider:${p.id}">${esc(p.name)}</option>`);
+  opts.push('</optgroup><optgroup label="A booking platform">');
+  for (const pl of PLATFORMS) opts.push(`<option value="platform:${pl}">${pl}</option>`);
+  opts.push('</optgroup><optgroup label="Other"><option value="site:">A website domain…</option></optgroup>');
+  sel.innerHTML = opts.join('');
+}
+
+function renderCredentials() {
+  const list = $('#credential-list');
+  if (!list) return;
+  list.innerHTML = credentials.length
+    ? credentials
+        .map(
+          (c) => `<div class="cred-item" data-id="${c.id}">
+            <span class="scope">${esc(credScopeLabel(c))}</span>
+            <span>${esc(c.username)}</span>
+            <span class="dots">${c.hasPassword ? '••••••••' : '(no password)'}</span>
+            <button data-action="cred-edit">Update password</button>
+            <button data-action="cred-delete" class="danger">Delete</button>
+            ${c.notes ? `<span class="notes">${esc(c.notes)}</span>` : ''}
+          </div>`
+        )
+        .join('')
+    : '<p class="muted">No logins saved yet.</p>';
+}
+
+const credScope = () => $('#cred-scope');
+
+function syncCredSiteVisibility() {
+  const isSite = credScope().value.startsWith('site:');
+  $('#cred-site').classList.toggle('hidden', !isSite);
+}
+
+$('#add-credential-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const statusEl = $('#credential-status');
+  const [kind, val] = credScope().value.split(/:(.*)/s);
+  const body = {
+    username: $('#cred-username').value,
+    password: $('#cred-password').value,
+    notes: $('#cred-notes').value
+  };
+  if (kind === 'provider') body.providerId = val;
+  else if (kind === 'platform') body.platform = val;
+  else if (kind === 'site') body.site = $('#cred-site').value;
+  try {
+    const cred = await api('/api/credentials', { method: 'POST', body });
+    credentials.push(cred);
+    e.target.reset();
+    syncCredSiteVisibility();
+    setStatus(statusEl, 'Login saved and encrypted.', 'ok');
+    renderCredentials();
+  } catch (err) {
+    setStatus(statusEl, err.message, 'error');
+  }
+});
+
+$('#credential-list').addEventListener('click', async (e) => {
+  const item = e.target.closest('.cred-item');
+  if (!item) return;
+  const id = item.dataset.id;
+  const action = e.target.dataset.action;
+  try {
+    if (action === 'cred-delete') {
+      if (!confirm('Delete this saved login?')) return;
+      await api(`/api/credentials/${id}`, { method: 'DELETE' });
+      credentials = credentials.filter((c) => c.id !== id);
+    } else if (action === 'cred-edit') {
+      const password = prompt('Enter the new password for this login:');
+      if (!password) return;
+      const updated = await api(`/api/credentials/${id}`, { method: 'PUT', body: { password } });
+      credentials = credentials.map((c) => (c.id === id ? updated : c));
+    } else {
+      return;
+    }
+    renderCredentials();
+  } catch (err) {
+    setStatus($('#credential-status'), err.message, 'error');
+  }
+});
+
 // ---------- init ----------
+$('#cred-scope').addEventListener('change', syncCredSiteVisibility);
+
 (async function init() {
-  const [user, provs, days] = await Promise.all([
+  const [user, provs, days, creds] = await Promise.all([
     api('/api/user'),
     api('/api/providers'),
-    api('/api/wellness-days')
+    api('/api/wellness-days'),
+    api('/api/credentials')
   ]);
   providers = provs;
   wellnessDays = days;
+  credentials = creds;
   $('#profile-name').value = user.name || '';
   $('#profile-email').value = user.email || '';
   $('#profile-phone').value = user.phone || '';
   renderProviders();
+  renderCredentialScopeOptions();
+  renderCredentials();
 })();
