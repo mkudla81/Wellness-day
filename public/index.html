@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wellness Day</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <h1>🌿 Wellness Day</h1>
+    <p class="tagline">Save your favorite providers, then book a whole day of self-care in one go.</p>
+    <nav>
+      <button data-view="providers" class="nav-btn active">Providers</button>
+      <button data-view="plan" class="nav-btn">Plan a Day</button>
+      <button data-view="days" class="nav-btn">My Wellness Days</button>
+      <button data-view="profile" class="nav-btn">My Info</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ============ Providers ============ -->
+    <section id="view-providers" class="view">
+      <div class="card add-provider">
+        <h2>Add a provider</h2>
+        <p class="muted">Paste the website of your salon, spa, massage therapist, dentist, clinic… We’ll scan it for booking paths, services, prices, and staff.</p>
+        <form id="add-provider-form" class="row">
+          <input type="url" id="provider-url" placeholder="https://your-favorite-spa.com" required />
+          <button type="submit" class="primary">Scan &amp; save</button>
+        </form>
+        <p id="add-provider-status" class="status"></p>
+      </div>
+      <div id="provider-list"></div>
+    </section>
+
+    <!-- ============ Plan a day ============ -->
+    <section id="view-plan" class="view hidden">
+      <div class="card">
+        <h2>Plan a wellness day</h2>
+        <label class="field">
+          <span>Pick your day</span>
+          <input type="date" id="plan-date" />
+        </label>
+        <div id="plan-providers"></div>
+        <div class="plan-footer">
+          <div id="plan-total" class="total">Total: $0</div>
+          <button id="create-day-btn" class="primary big">Create my wellness day</button>
+        </div>
+        <p id="plan-status" class="status"></p>
+      </div>
+    </section>
+
+    <!-- ============ Wellness days ============ -->
+    <section id="view-days" class="view hidden">
+      <div id="days-list"></div>
+    </section>
+
+    <!-- ============ Profile ============ -->
+    <section id="view-profile" class="view hidden">
+      <div class="card">
+        <h2>My contact info</h2>
+        <p class="muted">Used to fill in booking forms when we book on your behalf.</p>
+        <form id="profile-form">
+          <label class="field"><span>Name</span><input type="text" id="profile-name" /></label>
+          <label class="field"><span>Email</span><input type="email" id="profile-email" /></label>
+          <label class="field"><span>Phone</span><input type="tel" id="profile-phone" /></label>
+          <button type="submit" class="primary">Save</button>
+        </form>
+        <p id="profile-status" class="status"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
