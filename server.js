@@ -4,14 +4,23 @@ import { fileURLToPath } from 'node:url';
 import { db } from './lib/db.js';
 import { scrapeProvider, availabilityForDate, detectPlatform } from './lib/scraper.js';
 import { bookItem } from './lib/booking.js';
+import { browserAvailable } from './lib/browser.js';
 import { encrypt, decrypt } from './lib/crypto.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+// Booking-flow screenshots captured by the headless browser driver.
+app.use('/shots', express.static(path.join(DATA_DIR, 'shots')));
 
 const asyncHandler = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+
+// Whether the headless-browser booking driver is usable in this environment.
+app.get('/api/system/browser', asyncHandler(async (req, res) => {
+  res.json({ available: await browserAvailable() });
+}));
 
 function normalizeUrl(input) {
   let url = String(input || '').trim();
@@ -273,7 +282,8 @@ app.post('/api/wellness-days', (req, res) => {
       date,
       status: 'planned',
       bookingUrl: null,
-      message: null
+      message: null,
+      screenshot: null
     });
   }
   resolved.sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));

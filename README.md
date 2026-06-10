@@ -11,11 +11,18 @@ Plan and book a full day of self-care across all your favorite providers — hea
 2. **Set your preferences** per provider — preferred staff member, favorite services (starred services float to the top when planning), and notes (e.g. "light pressure, no lavender oil").
 3. **Plan a wellness day** — pick a date, check off services across any of your saved providers, optionally set a preferred time and staff member for each, and see the running total cost.
 4. **Store booking-site logins (optional)** — on the *My Info* tab, save the account you use with a provider, a booking platform (Booksy, Mindbody, a patient portal…), or a specific site domain. When booking, the app signs in with the matching credential first and carries the session forward.
-5. **Book it** — the app executes each item through the booking path it discovered on the provider's site:
-   - If you stored a login for the provider/platform/site, it signs in (plain HTML login form) and books with that authenticated session.
-   - If the site has a plain booking/request form, it submits it with your saved contact details and the appointment details → **Booked ✓**
-   - If the provider uses an interactive booking platform (most hosted systems require a live session and payment), it hands you a **date-prefilled deep link** → one click left to finish
-   - Every item reports an honest status: `confirmed`, `action_required`, or `failed`, with the link to complete or retry.
+5. **Book it** — the app executes each item through the booking path it discovered on the provider's site, in order of capability:
+   - **Plain HTML booking/request form** — submitted directly with your saved contact details (signing in first if you stored a login) → **Booked ✓**
+   - **Interactive booking platform (Calendly, Mindbody, Vagaro, Square, Acuity…)** — driven in a **headless Chromium browser**: it signs in with your stored credential, opens the date-prefilled flow, selects your date and an available time slot, fills your name/email/phone, and submits. It **stops before any payment step** (it never enters card details) and captures a screenshot of where it got to. Result is **Booked ✓** when a confirmation is detected, otherwise **one click left** with the screenshot and link.
+   - **Fallback** — if the headless browser isn't available or can't finish, it hands you a **date-prefilled deep link**.
+   - Every item reports an honest status: `confirmed`, `action_required`, or `failed`, with a screenshot and the link to complete or retry.
+
+### Headless-browser booking
+
+- Powered by **Playwright + Chromium**, launched on demand and closed after each booking. The driver walks a generic date → time → details → submit flow and works across same-page and iframe-embedded booking widgets.
+- It **never enters payment information**. When a booking flow reaches a card/billing step it halts and reports `action_required` with a screenshot, leaving the final paid step to you.
+- Booking-flow screenshots are written to `data/shots/` and shown inline on each wellness-day item.
+- Setup: `npx playwright install chromium` (already run in this repo's environment). If Chromium can't launch, the app degrades to the date-prefilled deep-link handoff and says so on the *My Info* tab. Check availability at `GET /api/system/browser`.
 
 ### Credential storage & security
 

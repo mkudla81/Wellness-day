@@ -331,6 +331,7 @@ function dayCard(d) {
           ${i.staffName ? `with ${esc(i.staffName)}` : ''} · ${money(i.price)}</span>
         ${badge(i.status)}
         ${i.message ? `<span class="msg">${esc(i.message)} ${i.bookingUrl ? `<a href="${esc(i.bookingUrl)}" target="_blank" rel="noopener">Open booking page →</a>` : ''}</span>` : ''}
+        ${i.screenshot ? `<a class="shot" href="${esc(i.screenshot)}" target="_blank" rel="noopener"><img src="${esc(i.screenshot)}" alt="Booking flow screenshot" loading="lazy" /></a>` : ''}
       </div>`
     )
     .join('');
@@ -547,4 +548,15 @@ $('#cred-scope').addEventListener('change', syncCredSiteVisibility);
   renderProviders();
   renderCredentialScopeOptions();
   renderCredentials();
+
+  // Report whether the headless-browser booking driver is active.
+  api('/api/system/browser')
+    .then(({ available }) => {
+      const el = $('#browser-status');
+      if (!el) return;
+      el.textContent = available
+        ? '🤖 Automated booking is active: for JavaScript-based booking platforms, the app drives a headless browser to pick your date/time and fill your details, stopping before any payment step.'
+        : 'ℹ️ Headless browser not available here — interactive booking platforms will hand you a date-prefilled link to finish manually.';
+    })
+    .catch(() => {});
 })();

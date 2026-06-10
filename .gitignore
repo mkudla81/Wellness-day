@@ -2,3 +2,5 @@ node_modules/
 data/
 *.log
 .env
+# Playwright browser binaries are installed separately, not committed.
+/ms-playwright/

@@ -130,6 +130,8 @@ button:disabled { opacity: 0.55; cursor: wait; }
 .day-item .what { flex: 1; min-width: 220px; }
 .day-item .msg { width: 100%; font-size: 0.83rem; color: var(--muted); }
 .day-item .msg a { color: var(--accent); font-weight: 600; }
+.day-item .shot { display: block; margin-top: 0.4rem; }
+.day-item .shot img { max-width: 280px; width: 100%; border: 1px solid #cdd9d2; border-radius: 8px; }
 
 .empty { text-align: center; color: var(--muted); padding: 2rem 1rem; }
 
