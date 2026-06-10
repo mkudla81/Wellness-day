@@ -1,16 +1,48 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { config } from './lib/config.js';
+import { logger } from './lib/logger.js';
 import { db } from './lib/db.js';
 import { scrapeProvider, availabilityForDate, detectPlatform } from './lib/scraper.js';
 import { bookItem } from './lib/booking.js';
 import { browserAvailable } from './lib/browser.js';
 import { encrypt, decrypt } from './lib/crypto.js';
+import { mountAuth, requireAuth } from './lib/auth.js';
+import { securityHeaders, requestLogger, rateLimiter } from './lib/middleware.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DATA_DIR = config.dataDir;
 const app = express();
-app.use(express.json());
+app.disable('x-powered-by');
+if (config.trustProxy) app.set('trust proxy', 1);
+
+app.use(securityHeaders);
+app.use(requestLogger);
+app.use(express.json({ limit: '256kb' }));
+
+// Liveness/readiness probes (open, before auth).
+app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
+app.get('/readyz', (req, res) => {
+  try {
+    db.listProviders();
+    res.json({ status: 'ready' });
+  } catch (err) {
+    res.status(503).json({ status: 'unready', error: err.message });
+  }
+});
+
+// Stricter limiter on the login endpoint to slow password guessing.
+app.use('/api/login', rateLimiter({ windowMs: config.rateLimitWindowMs, max: config.loginRateLimitMax, name: 'login' }));
+// General API limiter.
+app.use('/api', rateLimiter({ windowMs: config.rateLimitWindowMs, max: config.rateLimitMax, name: 'api' }));
+
+// Auth endpoints (login/logout/status) are mounted open; the gate is applied
+// to everything after this point.
+mountAuth(app);
+app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html')));
+app.use(requireAuth);
+
 app.use(express.static(path.join(__dirname, 'public')));
 // Booking-flow screenshots captured by the headless browser driver.
 app.use('/shots', express.static(path.join(DATA_DIR, 'shots')));
@@ -42,11 +74,16 @@ function httpError(status, message) {
   return err;
 }
 
+// Clamp a free-text field to a sane length to bound datastore growth.
+const str = (v, max = 500) => String(v ?? '').slice(0, max);
+const MAX_LIST = 200;
+const MAX_ITEMS_PER_DAY = 50;
+
 // ---- User profile (contact details used when booking) ----
 app.get('/api/user', (req, res) => res.json(db.getUser()));
 app.put('/api/user', (req, res) => {
   const { name = '', email = '', phone = '' } = req.body || {};
-  res.json(db.setUser({ name, email, phone }));
+  res.json(db.setUser({ name: str(name, 120), email: str(email, 200), phone: str(phone, 40) }));
 });
 
 // ---- Providers ----
@@ -82,6 +119,15 @@ app.put('/api/providers/:id', (req, res) => {
   const allowed = {};
   for (const key of ['name', 'category', 'services', 'staff', 'bookingPaths']) {
     if (key in (req.body || {})) allowed[key] = req.body[key];
+  }
+  if ('name' in allowed) allowed.name = str(allowed.name, 200);
+  if ('category' in allowed) allowed.category = str(allowed.category, 60);
+  for (const listKey of ['services', 'staff', 'bookingPaths']) {
+    if (Array.isArray(allowed[listKey])) {
+      if (allowed[listKey].length > MAX_LIST) {
+        return res.status(400).json({ error: `Too many ${listKey} (max ${MAX_LIST}).` });
+      }
+    }
   }
   for (const listKey of ['services', 'staff']) {
     if (Array.isArray(allowed[listKey])) {
@@ -190,9 +236,9 @@ app.post('/api/credentials', (req, res) => {
     providerId,
     platform: platform ? String(platform).toLowerCase() : null,
     site: siteDomain,
-    username: String(username),
+    username: str(username, 200),
     secret: encrypt(password),
-    notes: String(notes),
+    notes: str(notes, 500),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -260,6 +306,9 @@ app.post('/api/wellness-days', (req, res) => {
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'Select at least one service.' });
   }
+  if (items.length > MAX_ITEMS_PER_DAY) {
+    return res.status(400).json({ error: `Too many items (max ${MAX_ITEMS_PER_DAY}).` });
+  }
   let totalCost = 0;
   const resolved = [];
   for (const item of items) {
@@ -306,11 +355,27 @@ app.get('/api/wellness-days/:id', (req, res) => {
 });
 
 // Execute bookings for every planned item using the saved booking paths.
+// A per-day lock prevents a double-submit from booking the same items twice.
+const bookingInFlight = new Set();
 app.post(
   '/api/wellness-days/:id/book',
   asyncHandler(async (req, res) => {
     const day = db.getWellnessDay(req.params.id);
     if (!day) throw httpError(404, 'Wellness day not found.');
+    if (bookingInFlight.has(day.id)) {
+      throw httpError(409, 'This wellness day is already being booked — please wait.');
+    }
+    bookingInFlight.add(day.id);
+    try {
+      await runBookings(day);
+    } finally {
+      bookingInFlight.delete(day.id);
+    }
+    res.json(day);
+  })
+);
+
+async function runBookings(day) {
     const user = db.getUser();
     for (const item of day.items) {
       if (item.status === 'confirmed') continue;
@@ -329,9 +394,7 @@ app.post(
         ? 'partially_booked'
         : 'failed';
     db.updateWellnessDay(day.id, day);
-    res.json(day);
-  })
-);
+}
 
 app.delete('/api/wellness-days/:id', (req, res) => {
   if (!db.deleteWellnessDay(req.params.id)) {
@@ -340,19 +403,56 @@ app.delete('/api/wellness-days/:id', (req, res) => {
   res.status(204).end();
 });
 
+// ---- Unknown API routes ----
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
+
 // ---- Errors ----
+// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   const status = err.status || 500;
-  if (status >= 500) console.error(err);
-  res.status(status).json({ error: err.message || 'Internal error' });
+  if (status >= 500) {
+    logger.error('unhandled', { id: req.id, path: req.path, error: err.message, stack: err.stack });
+  }
+  // Don't leak internal error details to clients on 5xx in production.
+  const message = status >= 500 && config.isProduction ? 'Internal server error.' : err.message || 'Internal error';
+  if (res.headersSent) return;
+  res.status(status).json({ error: message });
 });
 
 export default app;
 
 // Listen only when run directly (tests import the app and listen themselves).
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const PORT = process.env.PORT || 3000;
-  app.listen(PORT, () => {
-    console.log(`Wellness Day running at http://localhost:${PORT}`);
+  let warnings = [];
+  try {
+    const { assertValid } = await import('./lib/config.js');
+    warnings = assertValid();
+  } catch (err) {
+    logger.error('config.invalid', { error: err.message });
+    for (const w of err.warnings || []) logger.warn('config.warning', { warning: w });
+    process.exit(1);
+  }
+  for (const w of warnings) logger.warn('config.warning', { warning: w });
+
+  const server = app.listen(config.port, config.host, () => {
+    logger.info('server.listening', { port: config.port, host: config.host, env: config.nodeEnv });
+  });
+
+  // Graceful shutdown: stop accepting connections, then exit.
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('server.shutdown', { signal });
+    server.close(() => process.exit(0));
+    // Force-exit if connections linger.
+    setTimeout(() => process.exit(0), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => logger.error('unhandledRejection', { reason: String(reason) }));
+  process.on('uncaughtException', (err) => {
+    logger.error('uncaughtException', { error: err.message, stack: err.stack });
+    shutdown('uncaughtException');
   });
 }

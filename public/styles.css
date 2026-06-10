@@ -135,6 +135,18 @@ button:disabled { opacity: 0.55; cursor: wait; }
 
 .empty { text-align: center; color: var(--muted); padding: 2rem 1rem; }
 
+/* Login */
+.login-body { display: flex; min-height: 100vh; align-items: center; justify-content: center; }
+.login-main { width: 100%; max-width: 380px; padding: 1rem; }
+.login-card { text-align: center; }
+.login-card h1 { margin: 0 0 0.3rem; }
+.login-card .field { max-width: none; text-align: left; }
+.login-card button { width: 100%; }
+
+/* Logout button in nav */
+.nav-spacer { flex: 1; }
+#logout-btn { color: var(--muted); }
+
 /* Credentials */
 .cred-row select, .cred-row input { flex: 1; min-width: 150px; }
 .cred-item {

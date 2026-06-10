@@ -9,6 +9,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'wellness-test-'));
+// Fixtures run on 127.0.0.1, so allow private hosts for the SSRF guard.
+process.env.ALLOW_PRIVATE_HOSTS = '1';
 
 const FIXTURE_HTML = `<!doctype html>
 <html><head><title>Serenity Day Spa | Massage & Facials</title></head>

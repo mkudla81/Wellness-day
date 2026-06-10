@@ -20,6 +20,10 @@ async function api(path, opts = {}) {
     ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
+  if (res.status === 401) {
+    location.replace('/login');
+    throw new Error('Authentication required.');
+  }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -529,6 +533,13 @@ $('#credential-list').addEventListener('click', async (e) => {
   }
 });
 
+// ---------- auth ----------
+const logoutBtn = $('#logout-btn');
+logoutBtn.addEventListener('click', async () => {
+  await api('/api/logout', { method: 'POST' }).catch(() => {});
+  location.replace('/login');
+});
+
 // ---------- init ----------
 $('#cred-scope').addEventListener('change', syncCredSiteVisibility);
 
@@ -548,6 +559,13 @@ $('#cred-scope').addEventListener('change', syncCredSiteVisibility);
   renderProviders();
   renderCredentialScopeOptions();
   renderCredentials();
+
+  // Show the sign-out button only when authentication is enabled.
+  api('/api/auth')
+    .then((s) => {
+      if (s.authEnabled) $('#logout-btn').classList.remove('hidden');
+    })
+    .catch(() => {});
 
   // Report whether the headless-browser booking driver is active.
   api('/api/system/browser')
